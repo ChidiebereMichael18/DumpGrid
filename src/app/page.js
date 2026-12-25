@@ -1,267 +1,592 @@
 "use client";
-import { useState, useEffect, useRef } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import html2canvas from "html2canvas";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Coffee,
+  Download,
+  Eye,
+  History,
+  Plus,
+  RotateCcw,
+  Shuffle,
+  Trash2,
+  X,
+} from "lucide-react";
+import { ASPECT_RATIOS } from "../lib/layouts";
+import { renderGridToDataUrl } from "../lib/renderGrid";
+import {
+  deleteGridFromHistory,
+  getGridHistory,
+  saveGridToHistory,
+} from "../lib/gridHistory";
+import { GridCanvas } from "../components/GridCanvas";
+import { ControlPanel } from "../components/ControlPanel";
+import { PreviewModal } from "../components/PreviewModal";
+import { HistoryModal } from "../components/HistoryModal";
+import { CoffeeModal } from "../components/CoffeeModal";
+import { DumpGridLogo } from "../components/DumpGridLogo";
 
-// Components
-import { Header, Footer } from "../components/layout";
-import { Enhancer } from "../components/enhance/Enhancer";
-import { GridCreator } from "../components/dump/GridCreator";
-import { Modal } from "../components/common/Modal";
-import { ActionButton } from "../components/ui";
-import { HistoryView } from "../components/history/HistoryView";
-import { addToHistory } from "../services/historyService";
+const MAX_PHOTOS = 16;
 
 export default function Home() {
-  const [activeTab, setActiveTab] = useState("enhance"); // 'enhance' or 'dump'
-  const [dailyUsage, setDailyUsage] = useState(0);
-  const [isPro, setIsPro] = useState(false);
-  const [previewImages, setPreviewImages] = useState(null);
-  const [previousGrid, setPreviousGrid] = useState(null);
-  const [showPrevModal, setShowPrevModal] = useState(false);
-  
-  const gridPreviewRef = useRef(null);
+  const [photos, setPhotos] = useState([]); // { id, url, name, focalX, focalY }
+  const [aspectRatio, setAspectRatio] = useState(ASPECT_RATIOS[0]); // Default 9:16
+  const [layoutId, setLayoutId] = useState("auto");
+  const [gap, setGap] = useState(6);
+  const [padding, setPadding] = useState(0);
+  const [radius, setRadius] = useState(0);
+  const [bgColor, setBgColor] = useState("#000000");
+  const [exportFormat, setExportFormat] = useState("image/png");
 
-  // Persistence & Usage Tracking
+  const [swapIndex, setSwapIndex] = useState(null);
+  const [isRendering, setIsRendering] = useState(false);
+  const [previewResult, setPreviewResult] = useState(null);
+  const [historyItems, setHistoryItems] = useState([]);
+  const [showHistory, setShowHistory] = useState(false);
+  const [showCoffee, setShowCoffee] = useState(false);
+  const [notice, setNotice] = useState(null);
+
+  const fileInputRef = useRef(null);
+  const photosRef = useRef(photos);
+  photosRef.current = photos;
+
+  // Load saved history from IndexedDB on mount
   useEffect(() => {
-    const today = new Date().toDateString();
-    const lastDate = localStorage.getItem("dumpgrid_last_date");
-    const storedUsage = parseInt(localStorage.getItem("dumpgrid_usage") || "0");
-    const storedPro = localStorage.getItem("dumpgrid_pro") === "true";
-    const storedGrid = localStorage.getItem("dumpgrid_previous");
-
-    if (lastDate !== today) {
-      localStorage.setItem("dumpgrid_last_date", today);
-      localStorage.setItem("dumpgrid_usage", "0");
-      setDailyUsage(0);
-    } else {
-      setDailyUsage(storedUsage);
-    }
-    
-    setIsPro(storedPro);
-    if (storedGrid) setPreviousGrid(storedGrid);
+    getGridHistory().then(setHistoryItems);
+    return () => {
+      // Clean up object URLs on unmount
+      photosRef.current.forEach((p) => {
+        try {
+          URL.revokeObjectURL(p.url);
+        } catch {
+          // ignore
+        }
+      });
+    };
   }, []);
 
-  const incrementUsage = () => {
-    if (isPro) return true;
-    const newUsage = dailyUsage + 1;
-    if (newUsage > 4) {
-      alert("HOUSTON, WE HAVE A PROBLEM. Daily Limit Reached (4/day).");
-      return false;
+  const showNotice = useCallback((text) => {
+    setNotice(text);
+    setTimeout(() => {
+      setNotice((prev) => (prev === text ? null : prev));
+    }, 3200);
+  }, []);
+
+  const addFiles = useCallback(
+    (fileList) => {
+      const incoming = Array.from(fileList || []).filter((f) =>
+        f.type.startsWith("image/")
+      );
+      if (incoming.length === 0) {
+        showNotice("Please select image files (JPG, PNG, WEBP, HEIC).");
+        return;
+      }
+
+      setPhotos((prev) => {
+        const remainingSlots = MAX_PHOTOS - prev.length;
+        if (remainingSlots <= 0) {
+          showNotice(`Maximum ${MAX_PHOTOS} photos reached.`);
+          return prev;
+        }
+
+        const accepted = incoming.slice(0, remainingSlots);
+        if (incoming.length > remainingSlots) {
+          showNotice(
+            `Added ${accepted.length} photo(s). Max ${MAX_PHOTOS} photos per grid.`
+          );
+        }
+
+        const created = accepted.map((file, idx) => ({
+          id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+          url: URL.createObjectURL(file),
+          name: file.name,
+          focalX: 0.5,
+          focalY: 0.5,
+        }));
+
+        return [...prev, ...created];
+      });
+      setSwapIndex(null);
+    },
+    [showNotice]
+  );
+
+  const handleFileInputChange = (e) => {
+    if (e.target.files?.length) {
+      addFiles(e.target.files);
     }
-    setDailyUsage(newUsage);
-    localStorage.setItem("dumpgrid_usage", newUsage.toString());
-    return true;
+    // Always reset so selecting again from gallery works reliably
+    e.target.value = "";
   };
 
-  // Export Handlers
-  const handleEnhanceExport = async (ref) => {
-    if (!ref.current) return;
-    if (!incrementUsage()) return;
-
-    const canvas = await html2canvas(ref.current, {
-      backgroundColor: null,
-      useCORS: true,
-      scale: 3, // High quality
-    });
-    
-    const dataUrl = canvas.toDataURL("image/png");
-    const link = document.createElement("a");
-    link.download = `dumpgrid_aesthetic_${Date.now()}.png`;
-    link.href = dataUrl;
-    link.click();
+  const openFilePicker = () => {
+    fileInputRef.current?.click();
   };
 
-  const handleGridDownload = async (images) => {
-    if (!incrementUsage()) return;
-    
-    // We'll use a temporary hidden div for the high-quality render
-    const tempDiv = document.createElement("div");
-    tempDiv.style.position = "fixed";
-    tempDiv.style.left = "-9999px";
-    tempDiv.className = `grid ${images.length <= 4 ? "grid-cols-2" : images.length <= 9 ? "grid-cols-3" : "grid-cols-4"}`;
-    tempDiv.style.width = "1200px"; // High res
-    tempDiv.style.gap = "0";
-    
-    images.forEach(src => {
-      const img = document.createElement("img");
-      img.src = src;
-      img.style.width = "100%";
-      img.style.aspectRatio = "1/1";
-      img.style.objectFit = "cover";
-      tempDiv.appendChild(img);
+  const handleRemovePhoto = (index) => {
+    setPhotos((prev) => {
+      const target = prev[index];
+      if (target) {
+        try {
+          URL.revokeObjectURL(target.url);
+        } catch {
+          // ignore
+        }
+      }
+      return prev.filter((_, i) => i !== index);
     });
+    setSwapIndex(null);
+  };
 
-    document.body.appendChild(tempDiv);
-    
-    const canvas = await html2canvas(tempDiv, {
-      backgroundColor: null,
-      useCORS: true,
-      scale: 1,
+  const handleClearAll = () => {
+    photos.forEach((p) => {
+      try {
+        URL.revokeObjectURL(p.url);
+      } catch {
+        // ignore
+      }
     });
-    
-    const dataUrl = canvas.toDataURL("image/png");
-    setPreviousGrid(dataUrl);
-    localStorage.setItem("dumpgrid_previous", dataUrl);
-    
-    // Auto-save to history
-    await addToHistory(dataUrl, "collage", `Collage (${images.length} photos)`);
+    setPhotos([]);
+    setSwapIndex(null);
+  };
 
+  const handleMovePhoto = (index, direction) => {
+    const target = index + direction;
+    if (target < 0 || target >= photos.length) return;
+    setPhotos((prev) => {
+      const next = [...prev];
+      const temp = next[index];
+      next[index] = next[target];
+      next[target] = temp;
+      return next;
+    });
+    setSwapIndex(null);
+  };
+
+  const handleSelectForSwap = (index) => {
+    if (index === null) {
+      setSwapIndex(null);
+      return;
+    }
+    if (swapIndex === null) {
+      setSwapIndex(index);
+      return;
+    }
+    if (swapIndex === index) {
+      setSwapIndex(null);
+      return;
+    }
+    setPhotos((prev) => {
+      const next = [...prev];
+      const temp = next[swapIndex];
+      next[swapIndex] = next[index];
+      next[index] = temp;
+      return next;
+    });
+    setSwapIndex(null);
+  };
+
+  const handleShuffle = () => {
+    setPhotos((prev) => {
+      const next = [...prev];
+      for (let i = next.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [next[i], next[j]] = [next[j], next[i]];
+      }
+      return next;
+    });
+    setSwapIndex(null);
+  };
+
+  const handleUpdateFocal = useCallback((index, focalX, focalY) => {
+    setPhotos((prev) =>
+      prev.map((p, i) => (i === index ? { ...p, focalX, focalY } : p))
+    );
+  }, []);
+
+  const handleResetCrops = () => {
+    setPhotos((prev) => prev.map((p) => ({ ...p, focalX: 0.5, focalY: 0.5 })));
+    showNotice("Reset all photo crop positions to center.");
+  };
+
+  const hasCustomCrop = photos.some(
+    (p) => Math.abs((p.focalX ?? 0.5) - 0.5) > 0.01 || Math.abs((p.focalY ?? 0.5) - 0.5) > 0.01
+  );
+
+  const renderCurrentGrid = async () => {
+    return renderGridToDataUrl({
+      photos,
+      layoutId,
+      aspectRatio,
+      gap,
+      padding,
+      radius,
+      bgColor,
+      format: exportFormat,
+    });
+  };
+
+  const triggerDownload = (result) => {
     const link = document.createElement("a");
-    link.download = `dumpgrid_collage_${Date.now()}.png`;
-    link.href = dataUrl;
+    const safeRatio = aspectRatio.id.replace(":", "x");
+    link.download = `dumpgrid_${safeRatio}_${layoutId}.${result.ext}`;
+    link.href = result.dataUrl;
+    document.body.appendChild(link);
     link.click();
-    
-    document.body.removeChild(tempDiv);
+    document.body.removeChild(link);
+  };
+
+  const handlePreview = async () => {
+    if (photos.length === 0 || isRendering) return;
+    setIsRendering(true);
+    try {
+      const result = await renderCurrentGrid();
+      setPreviewResult(result);
+    } catch (err) {
+      showNotice(err?.message || "Failed to render preview.");
+    } finally {
+      setIsRendering(false);
+    }
+  };
+
+  const handleDownload = async () => {
+    if (photos.length === 0 || isRendering) return;
+    setIsRendering(true);
+    try {
+      const result = await renderCurrentGrid();
+      triggerDownload(result);
+      await saveGridToHistory({
+        dataUrl: result.dataUrl,
+        aspectId: aspectRatio.id,
+        layoutId,
+        photoCount: photos.length,
+        width: result.width,
+        height: result.height,
+        ext: result.ext,
+      });
+      const updated = await getGridHistory();
+      setHistoryItems(updated);
+      showNotice(`Saved ${result.width}×${result.height} ${result.ext.toUpperCase()}!`);
+    } catch (err) {
+      showNotice(err?.message || "Failed to export grid.");
+    } finally {
+      setIsRendering(false);
+    }
+  };
+
+  const handleDownloadFromPreview = async () => {
+    if (!previewResult) return;
+    triggerDownload(previewResult);
+    await saveGridToHistory({
+      dataUrl: previewResult.dataUrl,
+      aspectId: aspectRatio.id,
+      layoutId,
+      photoCount: photos.length,
+      width: previewResult.width,
+      height: previewResult.height,
+      ext: previewResult.ext,
+    });
+    const updated = await getGridHistory();
+    setHistoryItems(updated);
+    showNotice(`Downloaded ${previewResult.width}×${previewResult.height} ${previewResult.ext.toUpperCase()}!`);
+  };
+
+  const handleDeleteHistoryItem = async (id) => {
+    await deleteGridFromHistory(id);
+    const updated = await getGridHistory();
+    setHistoryItems(updated);
   };
 
   return (
-    <div className="min-h-screen bg-[#050505] text-white flex flex-col items-center p-4 md:p-12 overflow-x-hidden">
-      <Header dailyUsage={dailyUsage} isPro={isPro} />
+    <div className="min-h-screen bg-[#0c0c0e] text-zinc-100 flex flex-col">
+      {/* Hidden Multi-Select Gallery Input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        onChange={handleFileInputChange}
+        className="hidden"
+      />
 
-      {/* Premium Tab Switcher */}
-      <div className="relative flex gap-2 p-1.5 rounded-3xl glass mb-12 w-full max-w-md shadow-2xl">
-        <motion.div
-          layoutId="tab-bg"
-          className="absolute inset-y-1.5 rounded-[22px] bg-white shadow-xl"
-          initial={false}
-          animate={{
-            x: activeTab === "enhance" ? "0%" : activeTab === "dump" ? "100%" : "200%",
-            width: "calc(33.333% - 6px)"
-          }}
-          style={{ left: "6px" }}
-          transition={{ type: "spring", damping: 25, stiffness: 300 }}
-        />
-        <button
-          onClick={() => setActiveTab("enhance")}
-          className={`relative z-10 flex-1 py-4 rounded-2xl font-black text-xs uppercase tracking-widest transition-colors duration-500 ${activeTab === "enhance" ? "text-black" : "text-gray-500 hover:text-white"}`}
-        >
-          Enhance
-        </button>
-        <button
-          onClick={() => setActiveTab("dump")}
-          className={`relative z-10 flex-1 py-4 rounded-2xl font-black text-xs uppercase tracking-widest transition-colors duration-500 ${activeTab === "dump" ? "text-black" : "text-gray-500 hover:text-white"}`}
-        >
-          Dump
-        </button>
-        <button
-          onClick={() => setActiveTab("history")}
-          className={`relative z-10 flex-1 py-4 rounded-2xl font-black text-xs uppercase tracking-widest transition-colors duration-500 ${activeTab === "history" ? "text-black" : "text-gray-500 hover:text-white"}`}
-        >
-          History
-        </button>
-      </div>
+      {/* Top Navigation Bar */}
+      <header className="sticky top-0 z-30 bg-[#0c0c0e]/90 backdrop-blur-md border-b border-[#202026]">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-15 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <DumpGridLogo size={32} className="shrink-0" />
+            <div className="leading-tight">
+              <h1 className="text-base font-extrabold tracking-tight text-white">
+                DumpGrid
+              </h1>
+              <p className="text-[11px] text-zinc-500 hidden sm:block">
+                Fast photo grid maker • No login
+              </p>
+            </div>
+          </div>
 
-      <main className="w-full max-w-4xl min-h-[500px]">
-        <AnimatePresence mode="wait">
-          {activeTab === "enhance" ? (
-            <motion.div
-              key="enhance-tab"
-              initial={{ opacity: 0, x: -20 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: 20 }}
-              transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-            >
-              <Enhancer onDownload={handleEnhanceExport} />
-            </motion.div>
-          ) : activeTab === "dump" ? (
-            <motion.div
-              key="dump-tab"
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -20 }}
-              transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-            >
-              <GridCreator 
-                onPreview={setPreviewImages} 
-                onDownload={handleGridDownload} 
-              />
-            </motion.div>
-          ) : (
-            <motion.div
-              key="history-tab"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-            >
-              <HistoryView />
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {previousGrid && (
-          <motion.div 
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            className="mt-12 flex justify-center"
-          >
+          <div className="flex items-center gap-2">
             <button
-              onClick={() => setShowPrevModal(true)}
-              className="text-[10px] font-black text-gray-500 uppercase tracking-[0.4em] hover:text-white transition-colors"
+              type="button"
+              onClick={() => setShowHistory(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#282830] bg-[#151519] text-xs font-semibold text-zinc-300 hover:text-white hover:border-[#3c3c48] cursor-pointer transition-colors"
             >
-              View Last Session
+              <History className="w-3.5 h-3.5" />
+              <span>Recent</span>
+              {historyItems.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-[#272730] text-[10px] text-zinc-200 leading-none">
+                  {historyItems.length}
+                </span>
+              )}
             </button>
-          </motion.div>
-        )}
-      </main>
 
-      <Footer onProToggle={() => { setIsPro(true); localStorage.setItem("dumpgrid_pro", "true"); alert("PRO ACTIVATED. NO LIMITS."); }} />
-
-      {/* Modals */}
-      <Modal 
-        isOpen={!!previewImages} 
-        onClose={() => setPreviewImages(null)} 
-        title="Grid Preview"
-      >
-        <div 
-          className={`grid w-full h-full ${previewImages?.length <= 4 ? "grid-cols-2" : previewImages?.length <= 9 ? "grid-cols-3" : "grid-cols-4"}`}
-          style={{ gap: 0 }}
-        >
-          {previewImages?.map((src, i) => (
-            <img key={i} src={src} className="w-full aspect-square object-cover" alt="" />
-          ))}
-        </div>
-      </Modal>
-
-      <Modal 
-        isOpen={showPrevModal} 
-        onClose={() => setShowPrevModal(false)} 
-        title="Last Export"
-      >
-        <div className="w-full flex flex-col items-center">
-          <img src={previousGrid} className="w-full h-auto" alt="Previous" />
-          <div className="p-8 w-full glass mt-auto border-t border-white/5">
-             <ActionButton variant="primary" className="w-full" onClick={() => {
-               const link = document.createElement("a");
-               link.download = "dumpgrid_archive.png";
-               link.href = previousGrid;
-               link.click();
-             }}>
-               Download Archive
-             </ActionButton>
+            {photos.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  disabled={isRendering}
+                  onClick={handlePreview}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#2c2c36] bg-[#18181d] text-xs font-semibold text-zinc-200 hover:bg-[#222229] cursor-pointer transition-colors"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  Preview
+                </button>
+                <button
+                  type="button"
+                  disabled={isRendering}
+                  onClick={handleDownload}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-white text-black text-xs font-bold hover:bg-zinc-200 cursor-pointer transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download
+                </button>
+              </>
+            )}
           </div>
         </div>
-      </Modal>
+      </header>
 
-      {/* Global SVG Filters for Advanced Color Science */}
-      <div className="svg-filters">
-        <svg xmlns="http://www.w3.org/2000/svg">
-          <filter id="iphone-sharpen">
-            <feConvolveMatrix order="3" kernelMatrix="0 -1 0 -1 5 -1 0 -1 0" />
-          </filter>
-          <filter id="grain">
-            <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="4" stitchTiles="stitch" />
-            <feColorMatrix type="saturate" values="0" />
-            <feComponentTransfer>
-              <feFuncR type="linear" slope="0.3" />
-              <feFuncG type="linear" slope="0.3" />
-              <feFuncB type="linear" slope="0.3" />
-            </feComponentTransfer>
-            <feBlend in="SourceGraphic" mode="overlay" />
-          </filter>
-        </svg>
-      </div>
+      {/* Notice Toast */}
+      {notice && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-white text-black text-xs font-bold shadow-xl">
+          {notice}
+        </div>
+      )}
+
+      {/* Main Workspace */}
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
+        <div className="flex flex-col lg:flex-row items-start gap-6">
+          {/* Left / Main Column: Live Grid Stage + Photo Tray */}
+          <div className="w-full flex-1 min-w-0 flex flex-col gap-4">
+            <GridCanvas
+              photos={photos}
+              layoutId={layoutId}
+              aspectRatio={aspectRatio}
+              gap={gap}
+              padding={padding}
+              radius={radius}
+              bgColor={bgColor}
+              swapIndex={swapIndex}
+              onSelectForSwap={handleSelectForSwap}
+              onRemovePhoto={handleRemovePhoto}
+              onUpdateFocal={handleUpdateFocal}
+              onOpenPicker={openFilePicker}
+              onDropFiles={addFiles}
+            />
+
+            {/* Photo Tray */}
+            {photos.length > 0 && (
+              <div className="bg-[#141417] border border-[#24242b] rounded-2xl p-3.5 sm:p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+                      Photos
+                    </span>
+                    <span className="text-xs px-2 py-0.5 rounded-md bg-[#202027] text-zinc-300 font-semibold tabular-nums">
+                      {photos.length} / {MAX_PHOTOS}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {photos.length < MAX_PHOTOS && (
+                      <button
+                        type="button"
+                        onClick={openFilePicker}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white text-black text-xs font-bold hover:bg-zinc-200 cursor-pointer transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Add Photos
+                      </button>
+                    )}
+                    {photos.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={handleShuffle}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1d1d23] border border-[#2c2c35] text-xs font-semibold text-zinc-300 hover:text-white hover:border-[#41414e] cursor-pointer transition-colors"
+                      >
+                        <Shuffle className="w-3 h-3" />
+                        Shuffle
+                      </button>
+                    )}
+                    {hasCustomCrop && (
+                      <button
+                        type="button"
+                        onClick={handleResetCrops}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1d1d23] border border-[#2c2c35] text-xs font-semibold text-zinc-300 hover:text-white hover:border-[#41414e] cursor-pointer transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        Reset Crop
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleClearAll}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1d1d23] border border-[#2c2c35] text-xs font-semibold text-red-400 hover:bg-red-500/15 hover:border-red-500/40 cursor-pointer transition-colors"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Clear
+                    </button>
+                  </div>
+                </div>
+
+                {/* Horizontal Thumbnail Strip */}
+                <div className="flex items-center gap-2.5 overflow-x-auto dg-scroll pb-1">
+                  {photos.map((photo, idx) => (
+                    <div
+                      key={photo.id}
+                      className={`relative shrink-0 w-18 h-18 rounded-xl overflow-hidden border group ${
+                        swapIndex === idx
+                          ? "border-amber-400 ring-2 ring-amber-400/50"
+                          : "border-[#2a2a33]"
+                      }`}
+                    >
+                      <img
+                        src={photo.url}
+                        alt={`Thumbnail ${idx + 1}`}
+                        className="w-full h-full object-cover"
+                      />
+
+                      {/* Index number */}
+                      <span className="absolute top-1 left-1 px-1 py-0.5 rounded bg-black/70 text-[10px] font-bold text-white leading-none">
+                        {idx + 1}
+                      </span>
+
+                      {/* Remove button */}
+                      <button
+                        type="button"
+                        onClick={() => handleRemovePhoto(idx)}
+                        title="Remove"
+                        className="absolute top-1 right-1 w-4.5 h-4.5 rounded-full bg-black/75 text-white hover:bg-red-500 flex items-center justify-center cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+
+                      {/* Reorder arrows */}
+                      <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-black/70 px-1 py-0.5 opacity-95 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => handleMovePhoto(idx, -1)}
+                          title="Move left"
+                          className="text-white disabled:opacity-25 hover:text-zinc-300 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === photos.length - 1}
+                          onClick={() => handleMovePhoto(idx, 1)}
+                          title="Move right"
+                          className="text-white disabled:opacity-25 hover:text-zinc-300 cursor-pointer"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+
+                  {photos.length < MAX_PHOTOS && (
+                    <button
+                      type="button"
+                      onClick={openFilePicker}
+                      title="Add more photos"
+                      className="shrink-0 w-18 h-18 rounded-xl border border-dashed border-[#343440] bg-[#19191f] hover:border-white/50 hover:bg-[#202028] flex flex-col items-center justify-center gap-1 text-zinc-400 hover:text-white cursor-pointer transition-colors"
+                    >
+                      <Plus className="w-4.5 h-4.5" />
+                      <span className="text-[10px] font-semibold">Add</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Right Column: Size, Layout & Style Controls */}
+          <ControlPanel
+            photoCount={photos.length}
+            aspectRatio={aspectRatio}
+            onAspectChange={setAspectRatio}
+            layoutId={layoutId}
+            onLayoutChange={setLayoutId}
+            gap={gap}
+            onGapChange={setGap}
+            padding={padding}
+            onPaddingChange={setPadding}
+            radius={radius}
+            onRadiusChange={setRadius}
+            bgColor={bgColor}
+            onBgColorChange={setBgColor}
+            exportFormat={exportFormat}
+            onExportFormatChange={setExportFormat}
+            onPreview={handlePreview}
+            onDownload={handleDownload}
+            isRendering={isRendering}
+          />
+        </div>
+      </main>
+
+      {/* Footer */}
+      <footer className="border-t border-[#1c1c22] py-6 px-4">
+        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-zinc-500">
+          <p>
+            100% client-side — your photos never leave your device. Made with evil by{" "}
+            <a
+              href="https://github.com/ChidiebereMichael18"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-zinc-300 underline hover:text-white"
+            >
+              IFearAids
+            </a>
+          </p>
+          <button
+            type="button"
+            onClick={() => setShowCoffee(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-black font-bold text-xs cursor-pointer transition-colors"
+          >
+            <Coffee className="w-3.5 h-3.5" />
+            Buy Me a Coffee
+          </button>
+        </div>
+      </footer>
+
+      {/* Full-Screen Rendered Preview Modal */}
+      <PreviewModal
+        preview={previewResult}
+        onClose={() => setPreviewResult(null)}
+        onDownload={handleDownloadFromPreview}
+      />
+
+      {/* Saved History Modal */}
+      <HistoryModal
+        open={showHistory}
+        items={historyItems}
+        onClose={() => setShowHistory(false)}
+        onDelete={handleDeleteHistoryItem}
+      />
+
+      {/* Buy Me a Coffee Popup */}
+      <CoffeeModal open={showCoffee} onClose={() => setShowCoffee(false)} />
     </div>
   );
 }

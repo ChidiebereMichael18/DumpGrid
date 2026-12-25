@@ -8,8 +8,13 @@ const plusJakarta = Plus_Jakarta_Sans({
 });
 
 export const metadata = {
-  title: "DumpGrid",
-  description: "The Monthly Photo Dump Maker for X / IG",
+  title: "DumpGrid — Photo Grid Maker",
+  description: "Fast, clean photo grid maker for 9:16 stories, IG posts, and photo dumps.",
+  icons: {
+    icon: [{ url: "/logo.svg", type: "image/svg+xml" }],
+    shortcut: "/logo.svg",
+    apple: "/logo.svg",
+  },
 };
 
 export default function RootLayout({ children }) {
