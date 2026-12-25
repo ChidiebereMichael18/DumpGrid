@@ -1,6 +1,14 @@
 "use client";
 import { useMemo } from "react";
-import { Download, Eye, Loader2 } from "lucide-react";
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  Download,
+  Eye,
+  Loader2,
+  Type,
+} from "lucide-react";
 import {
   ASPECT_RATIOS,
   BG_SWATCHES,
@@ -15,7 +23,6 @@ function LayoutMiniIcon({ layoutId, photoCount, aspectRatio, active }) {
     [layoutId, count, aspectRatio]
   );
 
-  // Fit preview rect inside 34x34 viewBox preserving orientation feel
   const boxW = aspectRatio >= 1 ? 30 : Math.max(18, Math.round(30 * aspectRatio));
   const boxH = aspectRatio <= 1 ? 30 : Math.max(18, Math.round(30 / aspectRatio));
   const offsetX = (34 - boxW) / 2;
@@ -54,24 +61,30 @@ export function ControlPanel({
   onRadiusChange,
   bgColor,
   onBgColorChange,
+  stamp,
+  onStampChange,
   exportFormat,
   onExportFormatChange,
+  exportScale,
+  onExportScaleChange,
   onPreview,
   onDownload,
   isRendering,
 }) {
   const canExport = photoCount >= 1;
+  const outW = Math.round(aspectRatio.width * exportScale);
+  const outH = Math.round(aspectRatio.height * exportScale);
 
   return (
-    <aside className="w-full lg:w-[340px] shrink-0 bg-[#141417] border border-[#24242b] rounded-2xl p-4 sm:p-5 flex flex-col gap-6">
+    <aside className="w-full lg:w-[340px] shrink-0 bg-[#141417] border border-[#24242b] rounded-2xl p-4 sm:p-5 flex flex-col gap-5">
       {/* 1. Size / Aspect Ratio */}
       <section>
         <div className="flex items-center justify-between mb-2.5">
           <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
             Canvas Size
           </h3>
-          <span className="text-[11px] text-zinc-500 font-medium">
-            {aspectRatio.width} × {aspectRatio.height}
+          <span className="text-[11px] text-zinc-500 font-mono">
+            {outW} × {outH}
           </span>
         </div>
         <div className="grid grid-cols-4 sm:grid-cols-7 lg:grid-cols-4 gap-1.5">
@@ -153,7 +166,7 @@ export function ControlPanel({
       </section>
 
       {/* 3. Spacing, Border, Corners & Background */}
-      <section className="space-y-3.5 pt-1 border-t border-[#23232a]">
+      <section className="space-y-3 pt-4 border-t border-[#23232a]">
         <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400">
           Grid Style
         </h3>
@@ -266,34 +279,144 @@ export function ControlPanel({
         </div>
       </section>
 
-      {/* 4. Export */}
-      <section className="space-y-2.5 pt-3 border-t border-[#23232a]">
+      {/* 4. Optional 1-Line Dump Stamp */}
+      <section className="pt-4 border-t border-[#23232a]">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-bold uppercase tracking-wider text-zinc-400">
-            Format
-          </span>
-          <div className="inline-flex rounded-lg bg-[#1a1a1f] p-0.5 border border-[#282830]">
-            {[
-              { id: "image/png", label: "PNG" },
-              { id: "image/jpeg", label: "JPG" },
-            ].map((fmt) => (
-              <button
-                key={fmt.id}
-                type="button"
-                onClick={() => onExportFormatChange(fmt.id)}
-                className={`px-3 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
-                  exportFormat === fmt.id
-                    ? "bg-white text-black"
-                    : "text-zinc-400 hover:text-white"
-                }`}
-              >
-                {fmt.label}
-              </button>
-            ))}
+          <div className="flex items-center gap-2">
+            <Type className="w-3.5 h-3.5 text-zinc-400" />
+            <span className="text-xs font-bold uppercase tracking-wider text-zinc-400">
+              Dump Stamp
+            </span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={stamp.enabled}
+            onClick={() => onStampChange({ ...stamp, enabled: !stamp.enabled })}
+            className={`w-9 h-5 rounded-full transition-colors p-0.5 cursor-pointer flex items-center ${
+              stamp.enabled ? "bg-white justify-end" : "bg-[#272730] justify-start"
+            }`}
+          >
+            <span
+              className={`w-4 h-4 rounded-full transition-colors ${
+                stamp.enabled ? "bg-black" : "bg-zinc-400"
+              }`}
+            />
+          </button>
+        </div>
+
+        {stamp.enabled && (
+          <div className="mt-3 space-y-2.5">
+            <input
+              type="text"
+              maxLength={32}
+              value={stamp.text}
+              onChange={(e) => onStampChange({ ...stamp, text: e.target.value })}
+              placeholder="e.g. DEC '26 • PHOTO DUMP"
+              className="w-full px-3 py-2 rounded-xl bg-[#0e0e11] border border-[#2a2a33] text-xs font-semibold text-white placeholder:text-zinc-600 focus:outline-none focus:border-white/50"
+            />
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex rounded-lg bg-[#1a1a1f] p-0.5 border border-[#282830]">
+                {[
+                  { id: "left", icon: AlignLeft, label: "Left" },
+                  { id: "center", icon: AlignCenter, label: "Center" },
+                  { id: "right", icon: AlignRight, label: "Right" },
+                ].map(({ id, icon: Icon, label }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    title={label}
+                    onClick={() => onStampChange({ ...stamp, align: id })}
+                    className={`p-1.5 rounded-md cursor-pointer transition-colors ${
+                      stamp.align === id
+                        ? "bg-white text-black"
+                        : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                  </button>
+                ))}
+              </div>
+
+              <div className="inline-flex rounded-lg bg-[#1a1a1f] p-0.5 border border-[#282830]">
+                {[
+                  { id: "clean", label: "Clean" },
+                  { id: "mono", label: "Mono" },
+                ].map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => onStampChange({ ...stamp, style: st.id })}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
+                      stamp.style === st.id
+                        ? "bg-white text-black"
+                        : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    {st.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* 5. Export Format, Quality & Buttons */}
+      <section className="space-y-3 pt-4 border-t border-[#23232a]">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-col gap-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+              Format
+            </span>
+            <div className="inline-flex rounded-lg bg-[#1a1a1f] p-0.5 border border-[#282830]">
+              {[
+                { id: "image/png", label: "PNG" },
+                { id: "image/jpeg", label: "JPG" },
+              ].map((fmt) => (
+                <button
+                  key={fmt.id}
+                  type="button"
+                  onClick={() => onExportFormatChange(fmt.id)}
+                  className={`px-3 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
+                    exportFormat === fmt.id
+                      ? "bg-white text-black"
+                      : "text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  {fmt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1 items-end">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+              Quality
+            </span>
+            <div className="inline-flex rounded-lg bg-[#1a1a1f] p-0.5 border border-[#282830]">
+              {[
+                { val: 1, label: "1× HD" },
+                { val: 2, label: "2× Ultra" },
+              ].map((q) => (
+                <button
+                  key={q.val}
+                  type="button"
+                  onClick={() => onExportScaleChange(q.val)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
+                    exportScale === q.val
+                      ? "bg-white text-black"
+                      : "text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  {q.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 pt-1">
+        <div className="grid grid-cols-2 gap-2 pt-0.5">
           <button
             type="button"
             disabled={!canExport || isRendering}

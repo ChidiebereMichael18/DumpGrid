@@ -29,16 +29,44 @@ import { DumpGridLogo } from "../components/DumpGridLogo";
 
 const MAX_PHOTOS = 16;
 
+function getDefaultStampText() {
+  const now = new Date();
+  const months = [
+    "JAN",
+    "FEB",
+    "MAR",
+    "APR",
+    "MAY",
+    "JUN",
+    "JUL",
+    "AUG",
+    "SEP",
+    "OCT",
+    "NOV",
+    "DEC",
+  ];
+  const yr = String(now.getFullYear()).slice(-2);
+  return `${months[now.getMonth()]} '${yr}`;
+}
+
 export default function Home() {
-  const [photos, setPhotos] = useState([]); // { id, url, name, focalX, focalY }
+  const [photos, setPhotos] = useState([]); // { id, url, name, focalX, focalY, zoom }
   const [aspectRatio, setAspectRatio] = useState(ASPECT_RATIOS[0]); // Default 9:16
   const [layoutId, setLayoutId] = useState("auto");
   const [gap, setGap] = useState(6);
   const [padding, setPadding] = useState(0);
   const [radius, setRadius] = useState(0);
   const [bgColor, setBgColor] = useState("#000000");
+  const [stamp, setStamp] = useState({
+    enabled: false,
+    text: "PHOTO DUMP",
+    align: "center",
+    style: "clean",
+  });
   const [exportFormat, setExportFormat] = useState("image/png");
+  const [exportScale, setExportScale] = useState(1);
 
+  const [selectedIndex, setSelectedIndex] = useState(null);
   const [swapIndex, setSwapIndex] = useState(null);
   const [isRendering, setIsRendering] = useState(false);
   const [previewResult, setPreviewResult] = useState(null);
@@ -51,11 +79,11 @@ export default function Home() {
   const photosRef = useRef(photos);
   photosRef.current = photos;
 
-  // Load saved history from IndexedDB on mount
+  // Set client-local month/year stamp default & load IndexedDB history
   useEffect(() => {
+    setStamp((prev) => ({ ...prev, text: getDefaultStampText() }));
     getGridHistory().then(setHistoryItems);
     return () => {
-      // Clean up object URLs on unmount
       photosRef.current.forEach((p) => {
         try {
           URL.revokeObjectURL(p.url);
@@ -103,11 +131,13 @@ export default function Home() {
           name: file.name,
           focalX: 0.5,
           focalY: 0.5,
+          zoom: 1,
         }));
 
         return [...prev, ...created];
       });
       setSwapIndex(null);
+      setSelectedIndex(null);
     },
     [showNotice]
   );
@@ -116,7 +146,6 @@ export default function Home() {
     if (e.target.files?.length) {
       addFiles(e.target.files);
     }
-    // Always reset so selecting again from gallery works reliably
     e.target.value = "";
   };
 
@@ -137,6 +166,7 @@ export default function Home() {
       return prev.filter((_, i) => i !== index);
     });
     setSwapIndex(null);
+    setSelectedIndex(null);
   };
 
   const handleClearAll = () => {
@@ -149,6 +179,7 @@ export default function Home() {
     });
     setPhotos([]);
     setSwapIndex(null);
+    setSelectedIndex(null);
   };
 
   const handleMovePhoto = (index, direction) => {
@@ -162,6 +193,7 @@ export default function Home() {
       return next;
     });
     setSwapIndex(null);
+    setSelectedIndex(target);
   };
 
   const handleSelectForSwap = (index) => {
@@ -171,6 +203,7 @@ export default function Home() {
     }
     if (swapIndex === null) {
       setSwapIndex(index);
+      setSelectedIndex(null);
       return;
     }
     if (swapIndex === index) {
@@ -185,6 +218,7 @@ export default function Home() {
       return next;
     });
     setSwapIndex(null);
+    setSelectedIndex(null);
   };
 
   const handleShuffle = () => {
@@ -197,6 +231,7 @@ export default function Home() {
       return next;
     });
     setSwapIndex(null);
+    setSelectedIndex(null);
   };
 
   const handleUpdateFocal = useCallback((index, focalX, focalY) => {
@@ -205,13 +240,32 @@ export default function Home() {
     );
   }, []);
 
+  const handleUpdateZoom = useCallback((index, zoom) => {
+    setPhotos((prev) =>
+      prev.map((p, i) => (i === index ? { ...p, zoom } : p))
+    );
+  }, []);
+
+  const handleResetTile = useCallback((index) => {
+    setPhotos((prev) =>
+      prev.map((p, i) =>
+        i === index ? { ...p, focalX: 0.5, focalY: 0.5, zoom: 1 } : p
+      )
+    );
+  }, []);
+
   const handleResetCrops = () => {
-    setPhotos((prev) => prev.map((p) => ({ ...p, focalX: 0.5, focalY: 0.5 })));
-    showNotice("Reset all photo crop positions to center.");
+    setPhotos((prev) =>
+      prev.map((p) => ({ ...p, focalX: 0.5, focalY: 0.5, zoom: 1 }))
+    );
+    showNotice("Reset all photo crops & zoom to default.");
   };
 
   const hasCustomCrop = photos.some(
-    (p) => Math.abs((p.focalX ?? 0.5) - 0.5) > 0.01 || Math.abs((p.focalY ?? 0.5) - 0.5) > 0.01
+    (p) =>
+      Math.abs((p.focalX ?? 0.5) - 0.5) > 0.01 ||
+      Math.abs((p.focalY ?? 0.5) - 0.5) > 0.01 ||
+      Math.abs((p.zoom ?? 1) - 1) > 0.01
   );
 
   const renderCurrentGrid = async () => {
@@ -223,14 +277,17 @@ export default function Home() {
       padding,
       radius,
       bgColor,
+      stamp,
       format: exportFormat,
+      scale: exportScale,
     });
   };
 
   const triggerDownload = (result) => {
     const link = document.createElement("a");
     const safeRatio = aspectRatio.id.replace(":", "x");
-    link.download = `dumpgrid_${safeRatio}_${layoutId}.${result.ext}`;
+    const suffix = exportScale > 1 ? "_2x" : "";
+    link.download = `dumpgrid_${safeRatio}_${layoutId}${suffix}.${result.ext}`;
     link.href = result.dataUrl;
     document.body.appendChild(link);
     link.click();
@@ -289,7 +346,9 @@ export default function Home() {
     });
     const updated = await getGridHistory();
     setHistoryItems(updated);
-    showNotice(`Downloaded ${previewResult.width}×${previewResult.height} ${previewResult.ext.toUpperCase()}!`);
+    showNotice(
+      `Downloaded ${previewResult.width}×${previewResult.height} ${previewResult.ext.toUpperCase()}!`
+    );
   };
 
   const handleDeleteHistoryItem = async (id) => {
@@ -382,14 +441,20 @@ export default function Home() {
               photos={photos}
               layoutId={layoutId}
               aspectRatio={aspectRatio}
+              exportScale={exportScale}
               gap={gap}
               padding={padding}
               radius={radius}
               bgColor={bgColor}
+              stamp={stamp}
               swapIndex={swapIndex}
+              selectedIndex={selectedIndex}
+              onSelectTile={setSelectedIndex}
               onSelectForSwap={handleSelectForSwap}
               onRemovePhoto={handleRemovePhoto}
               onUpdateFocal={handleUpdateFocal}
+              onUpdateZoom={handleUpdateZoom}
+              onResetTile={handleResetTile}
               onOpenPicker={openFilePicker}
               onDropFiles={addFiles}
             />
@@ -454,9 +519,14 @@ export default function Home() {
                   {photos.map((photo, idx) => (
                     <div
                       key={photo.id}
-                      className={`relative shrink-0 w-18 h-18 rounded-xl overflow-hidden border group ${
+                      onClick={() =>
+                        setSelectedIndex(selectedIndex === idx ? null : idx)
+                      }
+                      className={`relative shrink-0 w-18 h-18 rounded-xl overflow-hidden border group cursor-pointer ${
                         swapIndex === idx
                           ? "border-amber-400 ring-2 ring-amber-400/50"
+                          : selectedIndex === idx
+                          ? "border-white ring-2 ring-white/40"
                           : "border-[#2a2a33]"
                       }`}
                     >
@@ -474,7 +544,10 @@ export default function Home() {
                       {/* Remove button */}
                       <button
                         type="button"
-                        onClick={() => handleRemovePhoto(idx)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemovePhoto(idx);
+                        }}
                         title="Remove"
                         className="absolute top-1 right-1 w-4.5 h-4.5 rounded-full bg-black/75 text-white hover:bg-red-500 flex items-center justify-center cursor-pointer"
                       >
@@ -482,7 +555,10 @@ export default function Home() {
                       </button>
 
                       {/* Reorder arrows */}
-                      <div className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-black/70 px-1 py-0.5 opacity-95 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute inset-x-0 bottom-0 flex items-center justify-between bg-black/70 px-1 py-0.5 opacity-95 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                      >
                         <button
                           type="button"
                           disabled={idx === 0}
@@ -536,8 +612,12 @@ export default function Home() {
             onRadiusChange={setRadius}
             bgColor={bgColor}
             onBgColorChange={setBgColor}
+            stamp={stamp}
+            onStampChange={setStamp}
             exportFormat={exportFormat}
             onExportFormatChange={setExportFormat}
+            exportScale={exportScale}
+            onExportScaleChange={setExportScale}
             onPreview={handlePreview}
             onDownload={handleDownload}
             isRendering={isRendering}
