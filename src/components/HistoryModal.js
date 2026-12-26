@@ -2,7 +2,7 @@
 import { useEffect } from "react";
 import { Download, Trash2, X } from "lucide-react";
 
-export function HistoryModal({ open, items, onClose, onDelete }) {
+export function HistoryModal({ open, items, onClose, onDelete, onOpenItem }) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e) => {
@@ -52,13 +52,18 @@ export function HistoryModal({ open, items, onClose, onDelete }) {
                   key={item.id}
                   className="bg-[#1b1b20] border border-[#282830] rounded-xl overflow-hidden flex flex-col"
                 >
-                  <div className="aspect-square bg-[#0c0c0e] p-2 flex items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={() => onOpenItem(item)}
+                    className="aspect-square bg-[#0c0c0e] p-2 flex items-center justify-center cursor-pointer hover:bg-[#111116] transition-colors"
+                    title="View & Save"
+                  >
                     <img
                       src={item.dataUrl}
                       alt={`Grid ${item.aspectId}`}
                       className="max-w-full max-h-full object-contain rounded"
                     />
-                  </div>
+                  </button>
                   <div className="p-2.5 flex items-center justify-between gap-2 border-t border-[#26262e]">
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-white truncate">
@@ -69,14 +74,14 @@ export function HistoryModal({ open, items, onClose, onDelete }) {
                       </p>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      <a
-                        href={item.dataUrl}
-                        download={`dumpgrid_${item.aspectId.replace(":", "x")}.${item.ext || "png"}`}
-                        title="Download"
-                        className="w-7 h-7 rounded-lg bg-white text-black hover:bg-zinc-200 flex items-center justify-center"
+                      <button
+                        type="button"
+                        onClick={() => onOpenItem(item)}
+                        title="Open & Save to Photos"
+                        className="w-7 h-7 rounded-lg bg-white text-black hover:bg-zinc-200 flex items-center justify-center cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" />
-                      </a>
+                      </button>
                       <button
                         type="button"
                         onClick={() => onDelete(item.id)}

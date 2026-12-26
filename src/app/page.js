@@ -16,6 +16,12 @@ import {
 import { ASPECT_RATIOS } from "../lib/layouts";
 import { renderGridToDataUrl } from "../lib/renderGrid";
 import {
+  canNativeShareFile,
+  createShareableFile,
+  downloadBlobUrl,
+  isIOSDevice,
+} from "../lib/saveImage";
+import {
   deleteGridFromHistory,
   getGridHistory,
   saveGridToHistory,
@@ -268,8 +274,14 @@ export default function Home() {
       Math.abs((p.zoom ?? 1) - 1) > 0.01
   );
 
+  const buildFilename = (ext) => {
+    const safeRatio = aspectRatio.id.replace(":", "x");
+    const suffix = exportScale > 1 ? "_2x" : "";
+    return `dumpgrid_${safeRatio}_${layoutId}${suffix}.${ext}`;
+  };
+
   const renderCurrentGrid = async () => {
-    return renderGridToDataUrl({
+    const result = await renderGridToDataUrl({
       photos,
       layoutId,
       aspectRatio,
@@ -281,17 +293,30 @@ export default function Home() {
       format: exportFormat,
       scale: exportScale,
     });
+    return {
+      ...result,
+      filename: buildFilename(result.ext),
+    };
   };
 
-  const triggerDownload = (result) => {
-    const link = document.createElement("a");
-    const safeRatio = aspectRatio.id.replace(":", "x");
-    const suffix = exportScale > 1 ? "_2x" : "";
-    link.download = `dumpgrid_${safeRatio}_${layoutId}${suffix}.${result.ext}`;
-    link.href = result.dataUrl;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  const persistGridHistory = async (result) => {
+    await saveGridToHistory({
+      dataUrl: result.dataUrl,
+      aspectId: aspectRatio.id,
+      layoutId,
+      photoCount: photos.length,
+      width: result.width,
+      height: result.height,
+      ext: result.ext,
+    });
+    const updated = await getGridHistory();
+    setHistoryItems(updated);
+  };
+
+  const triggerDownload = (result, prebuiltBlob = null, customFilename = null) => {
+    const filename = customFilename || result.filename || buildFilename(result.ext);
+    const blob = prebuiltBlob || createShareableFile(result.dataUrl, filename).blob;
+    downloadBlobUrl(blob, result.dataUrl, filename);
   };
 
   const handlePreview = async () => {
@@ -312,18 +337,26 @@ export default function Home() {
     setIsRendering(true);
     try {
       const result = await renderCurrentGrid();
+      await persistGridHistory(result);
+
+      if (isIOSDevice()) {
+        // On iPhone/iPad: open the Save modal so user always sees the image + "Save to Photos"
+        // and long-press option, AND try opening the native iOS Share Sheet right away.
+        setPreviewResult(result);
+        const { file } = createShareableFile(result.dataUrl, result.filename);
+        if (canNativeShareFile(file)) {
+          try {
+            await navigator.share({ title: "DumpGrid", files: [file] });
+            showNotice("Saved!");
+          } catch {
+            // If iOS timed out the async gesture or user closed sheet,
+            // the Save modal is already open right in front of them.
+          }
+        }
+        return;
+      }
+
       triggerDownload(result);
-      await saveGridToHistory({
-        dataUrl: result.dataUrl,
-        aspectId: aspectRatio.id,
-        layoutId,
-        photoCount: photos.length,
-        width: result.width,
-        height: result.height,
-        ext: result.ext,
-      });
-      const updated = await getGridHistory();
-      setHistoryItems(updated);
       showNotice(`Saved ${result.width}×${result.height} ${result.ext.toUpperCase()}!`);
     } catch (err) {
       showNotice(err?.message || "Failed to export grid.");
@@ -332,23 +365,29 @@ export default function Home() {
     }
   };
 
-  const handleDownloadFromPreview = async () => {
+  const handleDownloadFromPreview = async (prebuiltBlob, customFilename) => {
     if (!previewResult) return;
-    triggerDownload(previewResult);
-    await saveGridToHistory({
-      dataUrl: previewResult.dataUrl,
-      aspectId: aspectRatio.id,
-      layoutId,
-      photoCount: photos.length,
-      width: previewResult.width,
-      height: previewResult.height,
-      ext: previewResult.ext,
-    });
-    const updated = await getGridHistory();
-    setHistoryItems(updated);
+    triggerDownload(previewResult, prebuiltBlob, customFilename);
+    if (!previewResult.fromHistory) {
+      await persistGridHistory(previewResult);
+    }
     showNotice(
       `Downloaded ${previewResult.width}×${previewResult.height} ${previewResult.ext.toUpperCase()}!`
     );
+  };
+
+  const handleOpenHistoryItem = (item) => {
+    const ext = item.ext || "png";
+    const safeRatio = (item.aspectId || "grid").replace(":", "x");
+    setShowHistory(false);
+    setPreviewResult({
+      dataUrl: item.dataUrl,
+      width: item.width,
+      height: item.height,
+      ext,
+      filename: `dumpgrid_${safeRatio}.${ext}`,
+      fromHistory: true,
+    });
   };
 
   const handleDeleteHistoryItem = async (id) => {
@@ -650,11 +689,12 @@ export default function Home() {
         </div>
       </footer>
 
-      {/* Full-Screen Rendered Preview Modal */}
+      {/* Full-Screen Rendered Preview / iPhone Save Modal */}
       <PreviewModal
         preview={previewResult}
         onClose={() => setPreviewResult(null)}
         onDownload={handleDownloadFromPreview}
+        onShared={() => showNotice("Ready in Photos / Share Sheet!")}
       />
 
       {/* Saved History Modal */}
@@ -663,6 +703,7 @@ export default function Home() {
         items={historyItems}
         onClose={() => setShowHistory(false)}
         onDelete={handleDeleteHistoryItem}
+        onOpenItem={handleOpenHistoryItem}
       />
 
       {/* Buy Me a Coffee Popup */}
